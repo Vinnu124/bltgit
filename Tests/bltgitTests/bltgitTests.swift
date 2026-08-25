@@ -63,12 +63,16 @@ struct bltgitTests {
         #expect(command == nil, "Expected nil when ping is missing device argument")
     }
 
+    // @MainActor: ServeCommand conforms to the @MainActor-isolated Command
+    // protocol, so reading its stored properties is main-actor isolated too.
+    @MainActor
     @Test("Bare serve defaults to the current directory")
     func serveDefaultsToCurrentDirectory() {
         let serve = CommandParser.parse(arguments: ["bltgit", "serve"]) as? ServeCommand
         #expect(serve?.path == FileManager.default.currentDirectoryPath)
     }
 
+    @MainActor
     @Test("Serve accepts an explicit path")
     func serveAcceptsPath() {
         let serve = CommandParser.parse(arguments: ["bltgit", "serve", "/tmp/some-repo"]) as? ServeCommand
@@ -89,13 +93,17 @@ struct bltgitTests {
         let repo = try RepoManager.initialize(at: repoPath)
         #expect(repo.isGitRepository(), "An initialized repo should be detected as a git repository")
 
-        let plainPath = temp.url.appendingPathComponent("plain").path
-        try FileManager.default.createDirectory(atPath: plainPath, withIntermediateDirectories: true)
-        let plain = try RepoManager(path: plainPath)
-        #expect(!plain.isGitRepository(), "A plain directory should not be detected as a git repository")
-
         let missing = try RepoManager(path: temp.url.appendingPathComponent("nope").path)
         #expect(!missing.isGitRepository(), "A nonexistent path should not be detected as a git repository")
+
+        // git walks up to parent directories, so a plain directory only reads as
+        // "not a repo" when the temp root it lives in isn't inside one either.
+        if try !RepoManager(path: temp.url.path).isGitRepository() {
+            let plainPath = temp.url.appendingPathComponent("plain").path
+            try FileManager.default.createDirectory(atPath: plainPath, withIntermediateDirectories: true)
+            let plain = try RepoManager(path: plainPath)
+            #expect(!plain.isGitRepository(), "A plain directory should not be detected as a git repository")
+        }
     }
 
     @Test("Help is a real command, not an unknown-argument fallback", arguments: ["help", "--help", "-h"])
