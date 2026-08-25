@@ -26,8 +26,19 @@ protocol Command {
 // MARK: - serve
 
 struct ServeCommand: Command {
+    /// Directory to serve. Defaults to the current directory.
+    var path: String = FileManager.default.currentDirectoryPath
+
     func run() async throws {
-        let repo = try RepoManager(path: FileManager.default.currentDirectoryPath)
+        let expanded = (path as NSString).expandingTildeInPath
+        let repo = try RepoManager(path: expanded)
+
+        guard repo.isGitRepository() else {
+            print("Not a git repository: \(repo.repoURL.path)")
+            print("Run 'bltgit serve <path>' against a repo, or 'git init' there first.")
+            return
+        }
+
         print("Serving repo at \(repo.repoURL.path)...")
         
         let advertiser = Advertiser()

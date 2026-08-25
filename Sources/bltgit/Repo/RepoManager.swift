@@ -87,6 +87,30 @@ class RepoManager {
         return "refs/heads/main"
     }
 
+    /// Whether `repoURL` is inside a git working tree.
+    ///
+    /// Deliberately not enforced in `init`: commands like `log` only need a
+    /// directory to run the client from and never touch a local repo.
+    func isGitRepository() -> Bool {
+        guard FileManager.default.fileExists(atPath: repoURL.path) else { return false }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["rev-parse", "--git-dir"]
+        process.currentDirectoryURL = repoURL
+
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+
+        do {
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
     // MARK: - Commits
 
     func recentCommits() throws -> [String] {

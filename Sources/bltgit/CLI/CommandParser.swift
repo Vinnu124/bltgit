@@ -8,7 +8,12 @@ class CommandParser {
         
         switch commandStr {
         case "serve":
-            return ServeCommand()
+            if arguments.count == 2 {
+                return ServeCommand()
+            }
+            if arguments.count == 3 {
+                return ServeCommand(path: arguments[2])
+            }
         case "discover":
             return DiscoverCommand()
         case "ping":
@@ -73,6 +78,7 @@ bltgit - Git Over Bluetooth
 
 Usage:
   bltgit serve                  Serve the current directory over Bluetooth
+  bltgit serve <path>           Serve the repo at <path> over Bluetooth
   bltgit discover               Discover nearby bltgit devices
   bltgit ping <device>          Test connection and pairing with <device>
   bltgit pull <device>          Pull commits from <device> (fetch + checkout)
