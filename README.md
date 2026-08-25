@@ -63,6 +63,15 @@ bltgit serve
 # Serving repo at /path/to/your/repo...
 ```
 
+Or point it at a repo somewhere else, without changing directory:
+
+```bash
+bltgit serve ~/code/my-project
+# Serving repo at /Users/you/code/my-project...
+```
+
+If the path isn't a git repository, `serve` says so and exits instead of advertising an empty directory.
+
 The Mac will advertise itself over Bluetooth and wait for connections. It handles both incoming `pull` and `push` requests.
 
 ---
