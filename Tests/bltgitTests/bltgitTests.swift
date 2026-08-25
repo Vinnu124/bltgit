@@ -63,6 +63,41 @@ struct bltgitTests {
         #expect(command == nil, "Expected nil when ping is missing device argument")
     }
 
+    @Test("Bare serve defaults to the current directory")
+    func serveDefaultsToCurrentDirectory() {
+        let serve = CommandParser.parse(arguments: ["bltgit", "serve"]) as? ServeCommand
+        #expect(serve?.path == FileManager.default.currentDirectoryPath)
+    }
+
+    @Test("Serve accepts an explicit path")
+    func serveAcceptsPath() {
+        let serve = CommandParser.parse(arguments: ["bltgit", "serve", "/tmp/some-repo"]) as? ServeCommand
+        #expect(serve?.path == "/tmp/some-repo")
+    }
+
+    @Test("Serve rejects extra arguments")
+    func serveRejectsExtraArguments() {
+        #expect(CommandParser.parse(arguments: ["bltgit", "serve", "/tmp/a", "/tmp/b"]) == nil)
+    }
+
+    @Test("A freshly initialized repo is recognized as a git repository")
+    func repoIsGitRepository() throws {
+        let temp = try TempDirectory()
+        defer { try? temp.cleanup() }
+
+        let repoPath = temp.url.appendingPathComponent("servable").path
+        let repo = try RepoManager.initialize(at: repoPath)
+        #expect(repo.isGitRepository(), "An initialized repo should be detected as a git repository")
+
+        let plainPath = temp.url.appendingPathComponent("plain").path
+        try FileManager.default.createDirectory(atPath: plainPath, withIntermediateDirectories: true)
+        let plain = try RepoManager(path: plainPath)
+        #expect(!plain.isGitRepository(), "A plain directory should not be detected as a git repository")
+
+        let missing = try RepoManager(path: temp.url.appendingPathComponent("nope").path)
+        #expect(!missing.isGitRepository(), "A nonexistent path should not be detected as a git repository")
+    }
+
     @Test("Help is a real command, not an unknown-argument fallback", arguments: ["help", "--help", "-h"])
     func helpCommandParsing(argument: String) {
         let command = CommandParser.parse(arguments: ["bltgit", argument])
