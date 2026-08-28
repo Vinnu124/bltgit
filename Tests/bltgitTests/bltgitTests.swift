@@ -79,6 +79,60 @@ struct bltgitTests {
         #expect(serve?.path == "/tmp/some-repo")
     }
 
+    @MainActor
+    @Test("Discover defaults to a 10 second scan")
+    func discoverDefaultTimeout() {
+        let discover = CommandParser.parse(arguments: ["bltgit", "discover"]) as? DiscoverCommand
+        #expect(discover?.timeout == 10.0)
+    }
+
+    @MainActor
+    @Test("Discover accepts an explicit timeout")
+    func discoverAcceptsTimeout() {
+        let discover = CommandParser.parse(
+            arguments: ["bltgit", "discover", "--timeout", "30"]
+        ) as? DiscoverCommand
+        #expect(discover?.timeout == 30.0)
+    }
+
+    @Test("Discover rejects a malformed timeout", arguments: ["abc", "0", "-5"])
+    func discoverRejectsBadTimeout(value: String) {
+        let command = CommandParser.parse(arguments: ["bltgit", "discover", "--timeout", value])
+        #expect(command == nil, "Expected --timeout \(value) to be rejected")
+    }
+
+    @Test("Discover rejects a timeout flag with no value")
+    func discoverRejectsMissingTimeoutValue() {
+        #expect(CommandParser.parse(arguments: ["bltgit", "discover", "--timeout"]) == nil)
+    }
+
+    @MainActor
+    @Test("Log defaults to 20 commits and honours --count")
+    func logCountParsing() {
+        let bare = CommandParser.parse(arguments: ["bltgit", "log", "MyMac"]) as? LogCommand
+        #expect(bare?.count == CommandParser.defaultLogCount)
+
+        let counted = CommandParser.parse(
+            arguments: ["bltgit", "log", "MyMac", "--count", "5"]
+        ) as? LogCommand
+        #expect(counted?.count == 5)
+        #expect(counted?.deviceName == "MyMac")
+    }
+
+    @Test("Log requires a device rather than treating a flag as one")
+    func logRequiresDevice() {
+        #expect(CommandParser.parse(arguments: ["bltgit", "log", "--count", "5"]) == nil)
+        #expect(CommandParser.parse(arguments: ["bltgit", "log", "MyMac", "--count", "nope"]) == nil)
+    }
+
+    @Test("positiveIntFlag distinguishes absent, valid and malformed values")
+    func positiveIntFlagParsing() {
+        #expect(CommandParser.positiveIntFlag("--count", in: ["bltgit", "log", "Mac"]) == .absent)
+        #expect(CommandParser.positiveIntFlag("--count", in: ["bltgit", "log", "Mac", "--count", "7"]) == .value(7))
+        #expect(CommandParser.positiveIntFlag("--count", in: ["bltgit", "log", "Mac", "--count"]) == .malformed)
+        #expect(CommandParser.positiveIntFlag("--count", in: ["bltgit", "log", "Mac", "--count", "0"]) == .malformed)
+    }
+
     @Test("Serve rejects extra arguments")
     func serveRejectsExtraArguments() {
         #expect(CommandParser.parse(arguments: ["bltgit", "serve", "/tmp/a", "/tmp/b"]) == nil)
