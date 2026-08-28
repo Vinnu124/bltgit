@@ -83,6 +83,12 @@ bltgit discover
 # Found: <DEVICE_NAME>  <UUID> RSSI: -52 dBm
 ```
 
+Discovery scans for 10 seconds by default. If a device is slow to show up — a busy radio environment, or the other Mac only just started serving — scan for longer:
+
+```bash
+bltgit discover --timeout 30
+```
+
 ### Check connectivity before syncing
 
 Use this when you want to confirm the remote is reachable and paired before running `pull`, `push`, or `clone`:
