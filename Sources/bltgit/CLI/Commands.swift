@@ -81,10 +81,13 @@ struct ServeCommand: Command {
 // MARK: - discover
 
 struct DiscoverCommand: Command {
+    /// How long to scan before reporting results.
+    var timeout: TimeInterval = 10.0
+
     func run() async throws {
-        print("Scanning for nearby bltgit devices...")
+        print("Scanning for nearby bltgit devices (\(Int(timeout))s)...")
         let scanner = Scanner()
-        let devices = try await scanner.scan()
+        let devices = try await scanner.scan(timeout: timeout)
         if devices.isEmpty {
             print("No bltgit devices found nearby.")
         } else {
