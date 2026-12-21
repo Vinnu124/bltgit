@@ -1,137 +1,187 @@
 import Foundation
 import CoreBluetooth
 
-class L2CAPClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, @unchecked Sendable {
+/// Connects to a discovered bltgit server and opens an L2CAP channel to it.
+public final class L2CAPClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, @unchecked Sendable {
+
+    /// How long to wait for the whole connect → discover → open sequence.
+    public static let defaultTimeout: TimeInterval = 20
+
     private var centralManager: CBCentralManager!
     private var targetPeripheral: CBPeripheral?
-    private let serviceUUID = CBUUID(string: "A1B2C3D4-E5F6-4A5B-8C9D-0E1F2A3B4C5D")
-    private let psmCharacteristicUUID = CBUUID(string: "A1B2C3D4-E5F6-4A5B-8C9D-0E1F2A3B4C5E")
-    
-    private var connectContinuation: CheckedContinuation<StreamBridge, Error>?
-    
-    override init() {
+    private let timeout: TimeInterval
+
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<StreamBridge, Error>?
+    private var deviceName = ""
+
+    public init(timeout: TimeInterval = L2CAPClient.defaultTimeout) {
+        self.timeout = timeout
         super.init()
-        centralManager = CBCentralManager(delegate: self, queue: nil)
+        centralManager = CBCentralManager(
+            delegate: self,
+            queue: nil,
+            options: [CBCentralManagerOptionShowPowerAlertKey: false])
     }
-    
-    func connect(to device: DiscoveredDevice) async throws -> StreamBridge {
-        // Wait briefly if state is unknown right after init
-        for _ in 0..<10 {
-            if centralManager.state == .poweredOn { break }
-            try? await Task.sleep(nanoseconds: 100_000_000) // 0.1s
+
+    /// Opens a channel to `device`.
+    public func connect(to device: DiscoveredDevice) async throws -> StreamBridge {
+        lock.withLock { deviceName = device.name }
+
+        for _ in 0..<30 {
+            if centralManager.state != .unknown { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        
-        guard centralManager.state == .poweredOn else {
-            throw NSError(domain: "bltgit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Bluetooth not powered on (State: \(centralManager.state.rawValue))"])
+        if let error = bluetoothError(for: centralManager.state) { throw error }
+
+        // The peripheral must be re-fetched through *this* manager: a
+        // CBPeripheral belongs to the manager that discovered it, and connecting
+        // to one owned by the Scanner's manager does nothing.
+        guard let peripheral = centralManager
+            .retrievePeripherals(withIdentifiers: [device.peripheral.identifier])
+            .first
+        else {
+            throw BltGitError.connectionFailed(
+                reason: "could not re-acquire \(device.name) for connection")
         }
-        
-        // Re-retrieve the peripheral using THIS manager instance
-        let retrieved = centralManager.retrievePeripherals(withIdentifiers: [device.peripheral.identifier])
-        guard let validPeripheral = retrieved.first else {
-            throw NSError(domain: "bltgit", code: 9, userInfo: [NSLocalizedDescriptionKey: "Could not retrieve peripheral context for connection"])
-        }
-        
-        targetPeripheral = validPeripheral
-        targetPeripheral?.delegate = self
-        
+
+        targetPeripheral = peripheral
+        peripheral.delegate = self
+
         return try await withCheckedThrowingContinuation { continuation in
-            self.connectContinuation = continuation
-            centralManager.connect(validPeripheral, options: nil)
-            
-            // Box the peripheral so the @MainActor timeout task can capture it
-            // without triggering a Swift 6 sendability error.  CB callbacks for
-            // this peripheral always arrive on the main thread, so this is safe.
-            nonisolated(unsafe) let peripheralBox = validPeripheral
+            lock.withLock { self.continuation = continuation }
+            centralManager.connect(peripheral, options: nil)
+
+            // CoreBluetooth delivers callbacks for this peripheral on the main
+            // thread, which is what makes passing it to a @MainActor task sound.
+            nonisolated(unsafe) let peripheralRef = peripheral
+            let name = device.name
             Task { @MainActor in
-                try await Task.sleep(nanoseconds: 15_000_000_000)
-                if self.connectContinuation != nil {
-                    self.centralManager.cancelPeripheralConnection(peripheralBox)
-                    self.connectContinuation?.resume(throwing: NSError(domain: "bltgit", code: 3, userInfo: [NSLocalizedDescriptionKey: "Connection timed out"]))
-                    self.connectContinuation = nil
+                try? await Task.sleep(nanoseconds: UInt64(self.timeout * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                if self.finish(with: .failure(BltGitError.connectionTimedOut(name: name))) {
+                    self.centralManager.cancelPeripheralConnection(peripheralRef)
                 }
             }
         }
     }
-    
-    func centralManagerDidUpdateState(_ central: CBCentralManager) {}
-    
-    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        peripheral.discoverServices([serviceUUID])
+
+    /// Completes the connect exactly once.
+    ///
+    /// - Returns: whether this call was the one that completed it. Each delegate
+    ///   callback used to resume `continuation` and then set it to `nil`
+    ///   separately, with no synchronisation, so two callbacks arriving close
+    ///   together could resume the same continuation twice — which traps.
+    @discardableResult
+    private func finish(with result: Result<StreamBridge, Error>) -> Bool {
+        let waiting: CheckedContinuation<StreamBridge, Error>? = lock.withLock {
+            defer { continuation = nil }
+            return continuation
+        }
+        guard let waiting else { return false }
+        waiting.resume(with: result)
+        return true
     }
-    
-    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        connectContinuation?.resume(throwing: error ?? NSError(domain: "bltgit", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to connect"]))
-        connectContinuation = nil
+
+    // MARK: - CBCentralManagerDelegate
+
+    public func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if let error = bluetoothError(for: central.state),
+           central.state != .unknown, central.state != .resetting {
+            finish(with: .failure(error))
+        }
     }
-    
-    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        if let error = error {
-            connectContinuation?.resume(throwing: error)
-            connectContinuation = nil
-            return
-        }
-        
-        guard let service = peripheral.services?.first(where: { $0.uuid == serviceUUID }) else {
-            connectContinuation?.resume(throwing: NSError(domain: "bltgit", code: 5, userInfo: [NSLocalizedDescriptionKey: "Service not found"]))
-            connectContinuation = nil
-            return
-        }
-        
-        peripheral.discoverCharacteristics([psmCharacteristicUUID], for: service)
+
+    public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        peripheral.discoverServices([BluetoothIDs.service])
     }
-    
-    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        if let error = error {
-            connectContinuation?.resume(throwing: error)
-            connectContinuation = nil
+
+    public func centralManager(_ central: CBCentralManager,
+                               didFailToConnect peripheral: CBPeripheral,
+                               error: Error?) {
+        finish(with: .failure(error ?? BltGitError.connectionFailed(
+            reason: "the peer refused the connection")))
+    }
+
+    public func centralManager(_ central: CBCentralManager,
+                               didDisconnectPeripheral peripheral: CBPeripheral,
+                               error: Error?) {
+        // Only matters if we were still waiting for the channel; once the bridge
+        // is handed over, the disconnect surfaces through the stream instead.
+        finish(with: .failure(error ?? BltGitError.connectionFailed(
+            reason: "the peer disconnected before the channel opened")))
+    }
+
+    // MARK: - CBPeripheralDelegate
+
+    public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        if let error {
+            finish(with: .failure(error))
             return
         }
-        
-        guard let characteristic = service.characteristics?.first(where: { $0.uuid == psmCharacteristicUUID }) else {
-            connectContinuation?.resume(throwing: NSError(domain: "bltgit", code: 6, userInfo: [NSLocalizedDescriptionKey: "PSM characteristic not found"]))
-            connectContinuation = nil
+        guard let service = peripheral.services?.first(where: { $0.uuid == BluetoothIDs.service }) else {
+            finish(with: .failure(BltGitError.connectionFailed(
+                reason: "the peer does not publish the bltgit service")))
             return
         }
-        
+        peripheral.discoverCharacteristics([BluetoothIDs.psmCharacteristic], for: service)
+    }
+
+    public func peripheral(_ peripheral: CBPeripheral,
+                           didDiscoverCharacteristicsFor service: CBService,
+                           error: Error?) {
+        if let error {
+            finish(with: .failure(error))
+            return
+        }
+        guard let characteristic = service.characteristics?
+            .first(where: { $0.uuid == BluetoothIDs.psmCharacteristic })
+        else {
+            finish(with: .failure(BltGitError.channelUnavailable(
+                reason: "the peer does not expose a PSM")))
+            return
+        }
         peripheral.readValue(for: characteristic)
     }
-    
-    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        if let error = error {
-            connectContinuation?.resume(throwing: error)
-            connectContinuation = nil
+
+    public func peripheral(_ peripheral: CBPeripheral,
+                           didUpdateValueFor characteristic: CBCharacteristic,
+                           error: Error?) {
+        if let error {
+            finish(with: .failure(error))
             return
         }
-        
-        guard let data = characteristic.value, data.count >= MemoryLayout<UInt16>.size else {
-            connectContinuation?.resume(throwing: NSError(domain: "bltgit", code: 7, userInfo: [NSLocalizedDescriptionKey: "Invalid PSM data"]))
-            connectContinuation = nil
+        guard let value = characteristic.value,
+              value.count >= MemoryLayout<UInt16>.size
+        else {
+            finish(with: .failure(BltGitError.channelUnavailable(
+                reason: "the peer published an unreadable PSM")))
             return
         }
-        
-        let psmValue = data.withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) }
-        let psm = CFSwapInt16LittleToHost(psmValue)
-        
+
+        // Read byte by byte: `withUnsafeBytes { loadUnaligned }` on a Data that
+        // is not contiguous does not reliably see the bytes you expect.
+        let psm = UInt16(value[value.startIndex]) | UInt16(value[value.startIndex + 1]) << 8
         peripheral.openL2CAPChannel(CBL2CAPPSM(psm))
     }
-    
-    func peripheral(_ peripheral: CBPeripheral, didOpen channel: CBL2CAPChannel?, error: Error?) {
-        if let error = error {
-            connectContinuation?.resume(throwing: error)
-            connectContinuation = nil
+
+    public func peripheral(_ peripheral: CBPeripheral,
+                           didOpen channel: CBL2CAPChannel?,
+                           error: Error?) {
+        if let error {
+            finish(with: .failure(error))
             return
         }
-        
-        guard let channel = channel else {
-            connectContinuation?.resume(throwing: NSError(domain: "bltgit", code: 8, userInfo: [NSLocalizedDescriptionKey: "Channel failed to open"]))
-            connectContinuation = nil
+        guard let channel else {
+            finish(with: .failure(BltGitError.channelUnavailable(
+                reason: "the peer opened an empty channel")))
             return
         }
-        
-        let bridge = StreamBridge(inputStream: channel.inputStream, outputStream: channel.outputStream, channel: channel)
+
+        let bridge = StreamBridge(inputStream: channel.inputStream,
+                                  outputStream: channel.outputStream,
+                                  channel: channel)
         bridge.start()
-        
-        connectContinuation?.resume(returning: bridge)
-        connectContinuation = nil
+        finish(with: .success(bridge))
     }
 }
