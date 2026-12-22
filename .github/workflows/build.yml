@@ -1,35 +1,91 @@
-name: Swift Build
+name: CI
 
 on:
   push:
     branches: [ "master", "main" ]
   pull_request:
     branches: [ "master", "main" ]
+  workflow_dispatch:
+
+concurrency:
+  # A new push to the same branch supersedes an in-flight run.
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-    runs-on: macos-14
+  test:
+    name: Build and test
+    runs-on: macos-15
 
     steps:
-    - name: Checkout Repository
-      uses: actions/checkout@v4
+      - name: Check out repository
+        uses: actions/checkout@v4
 
-    - name: Set up Xcode
-      uses: maxim-lobanov/setup-xcode@v1
-      with:
-        xcode-version: '16'
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
 
-    - name: Show Toolchain
-      run: |
-        xcodebuild -version
-        swift --version
+      - name: Show toolchain
+        run: |
+          swift --version
+          git --version
 
-    - name: Resolve Dependencies
-      run: swift package resolve
+      - name: Cache SwiftPM build products
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: ${{ runner.os }}-spm-
 
-    - name: Build
-      run: swift build -v
+      - name: Resolve dependencies
+        run: swift package resolve
 
-    - name: Run Tests
-      run: swift test -v
+      - name: Build (debug)
+        run: swift build --build-tests
 
+      # The suite runs a real GitServer against a real GitClient over an
+      # in-process transport, with real git repositories behind both — so this
+      # covers the whole sync protocol without needing two Macs or any Bluetooth
+      # hardware. Nothing here touches the radio.
+      - name: Run tests
+        run: swift test --parallel
+        env:
+          # Keep the suite independent of any git identity on the runner.
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_SYSTEM: /dev/null
+
+      - name: Build (release)
+        run: swift build -c release
+
+      - name: Check the binary runs
+        run: |
+          BINARY=$(swift build -c release --show-bin-path)/bltgit
+          "$BINARY" version
+          "$BINARY" help
+          # An unknown verb must exit 2, not 0 — scripts depend on this.
+          if "$BINARY" definitely-not-a-command >/dev/null 2>&1; then
+            echo "::error::an unknown command should not exit 0"
+            exit 1
+          fi
+
+  lint:
+    name: Warnings
+    runs-on: macos-15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      # Swift 6 language mode is already strict about concurrency; this makes
+      # any remaining warning a failure so they do not accumulate.
+      - name: Build with warnings as errors
+        run: swift build -Xswiftc -warnings-as-errors
