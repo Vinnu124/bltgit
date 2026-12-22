@@ -234,31 +234,31 @@ The transport is behind a `DataStream` protocol. On hardware that is a CoreBluet
 
 ```mermaid
 graph TD
-    subgraph same["Identical in tests and on hardware"]
-        CLI[CLI commands] --> GC[GitClient / GitServer]
-        GC --> PKT[PktLine framing]
-        GC --> CT[ChunkedTransfer]
-        CT --> RS[ResumeStore]
-        GC --> RM[RepoManager]
-        RM --> GIT[(real git<br/>subprocesses)]
-        GC --> PM[PairingManager]
-        PM --> TS[(TrustStore)]
+    subgraph shared["Identical in tests and on hardware"]
+        CLI["CLI commands"] --> GC["GitClient and GitServer"]
+        GC --> PKT["PktLine framing"]
+        GC --> CT["ChunkedTransfer"]
+        CT --> RS["ResumeStore"]
+        GC --> RM["RepoManager"]
+        RM --> GIT["Real git subprocesses"]
+        GC --> PM["PairingManager"]
+        PM --> TS["TrustStore"]
     end
 
-    PKT --> DS{{DataStream}}
+    PKT --> DS["DataStream"]
     CT --> DS
     PM --> DS
 
-    DS -->|production| BR[StreamBridge<br/>CoreBluetooth L2CAP]
-    DS -->|tests| IM[InMemoryStream<br/>in-process loopback]
+    DS -->|production| BR["StreamBridge, CoreBluetooth L2CAP"]
+    DS -->|tests| IM["InMemoryStream, in-process loopback"]
 
-    BR -.-> HW([Bluetooth radio])
-    IM -.-> SIM([no hardware needed])
+    BR -.-> HW["Bluetooth radio"]
+    IM -.-> SIM["No hardware needed"]
 
-    classDef swapped fill:#fff4e6,stroke:#d9822b,stroke-width:2px
-    classDef hw fill:#f0f0f0,stroke:#999,stroke-dasharray:4 3
-    class DS,BR,IM swapped
-    class HW,SIM hw
+    classDef seam fill:#fff4e6,stroke:#d9822b,stroke-width:2px
+    classDef hardware fill:#f0f0f0,stroke:#999999
+    class DS,BR,IM seam
+    class HW,SIM hardware
 ```
 
 So a test can stand up two real Git repositories in temp directories, run a real `GitServer` against a real `GitClient` between them, and assert on what actually landed on disk:
